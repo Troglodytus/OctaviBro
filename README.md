@@ -1,4 +1,4 @@
-# OctaviBro v0.1
+# OctaviBro v0.1.1
 
 Private offline-first fuel ledger for a single Škoda Octavia. Python 3.10+ / Tkinter / SQLite; optional Windows Credential Manager. No web server, no command endpoints, no scheduled or startup vehicle calls.
 
@@ -18,7 +18,7 @@ Tkinter is included in the standard Windows Python installer if Tcl/Tk support w
 
 The earlier test returned HTTP 200 but FUEL_STATUS_DISABLED and ODOMETER_DISABLED. The key/VIN were accepted, but no usable data was delivered. Check MyŠkoda whether mileage and fuel are actually visible, check primary user/consents and active Remote Access/Connect services, and verify the car's privacy/online mode. Do not broadly disable privacy settings. Contact official Škoda support if both remain disabled. See https://public.api.connect.skoda-auto.cz/docs and https://public.api.connect.skoda-auto.cz/problems/operation-disabled.
 
-Settings → Enter credentials; paste locally, optionally remember in the native Windows credential store. Loading/saving credentials sends no request. Click Synchronise vehicle and explicitly confirm. One GET for fuelStatus,odometer only. If disabled or rejected, API access pauses persistently; unlock only after reviewing the cause. 15 min minimum between attempts and six attempts per rolling 24 hours, persisted even after restart. Server cooldowns are respected. No automatic retries. API GET may still contact the vehicle: conservative policy is not a guarantee about battery impact. The API key may itself have write permissions outside this app; revoke it in MyŠkoda if compromised. Never put VIN/key in notebook, Git or logs. The old test_connection.py is retained as a diagnostic but does not share the new safety budget; do not run it repeatedly.
+Settings → Enter credentials; paste locally, optionally remember in the native Windows credential store. Loading/saving credentials sends no request. Click Synchronise vehicle and explicitly confirm. One GET for fuelStatus,odometer only. Disabled data or rejected credentials are displayed without locking manual requests. There is no local minimum interval or daily cap. Explicit server Retry-After and exhausted-quota reset headers are respected across restarts. One request at a time in the GUI. No automatic retries. API GET may still contact the vehicle: conservative policy is not a guarantee about battery impact. The API key may itself have write permissions outside this app; revoke it in MyŠkoda if compromised. Never put VIN/key in notebook, Git or logs. The old test_connection.py is retained as a diagnostic but does not share server cooldown handling; do not run it repeatedly.
 
 ## Ledger and historical import
 

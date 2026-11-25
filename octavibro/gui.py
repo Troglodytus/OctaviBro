@@ -178,14 +178,13 @@ class App:
     def make_settings(self):
         ttk.Label(self.settings, text="Connection & privacy", font=("Segoe UI", 17, "bold")).pack(anchor="w")
         ttk.Label(self.settings, text="Offline by default. Only the Synchronise button can send one GET. "
-                  "Minimum 15 minutes between attempts; maximum six per rolling 24 hours. "
+                  "Manual requests have no local frequency or daily cap; explicit server cooldowns are respected. "
                   "No write endpoints, redirects, proxies, retries, GPS or background vehicle requests.",
                   wraplength=1050, padding=(0, 10)).pack(fill="x")
         bar = ttk.Frame(self.settings)
         bar.pack(fill="x", pady=8)
         ttk.Button(bar, text="Enter credentials", command=self.credential_dialog).pack(side="left", padx=4)
         ttk.Button(bar, text="Forget credentials", command=self.forget_credentials).pack(side="left", padx=4)
-        ttk.Button(bar, text="Unlock API after review", command=self.unlock).pack(side="left", padx=4)
         self.connection_info = tk.StringVar()
         ttk.Label(self.settings, textvariable=self.connection_info, wraplength=1050).pack(anchor="w", pady=8)
         tankbar = ttk.Frame(self.settings)
@@ -442,26 +441,17 @@ class App:
                 messagebox.showerror("Credential Manager", "Could not remove the stored credential; remove it in Windows Credential Manager.", parent=self.root)
         self.update_connection_info()
 
-    def unlock(self):
-        if self.busy:
-            return
-        if messagebox.askyesno("Unlock API", "Only unlock after reviewing consent/subscription or replacing a rejected key. "
-                              "This does not send a request or clear safety/server cooldowns.", parent=self.root):
-            self.store.set("api_blocked", "")
-            self.update_connection_info()
-
     def update_connection_info(self):
-        block = self.store.get("api_blocked")
+        import time
+        until = float(self.store.get("api_wait_until", "0"))
+        cooldown = datetime.fromtimestamp(until).strftime("%Y-%m-%d %H:%M:%S") if until > time.time() else None
         self.connection_info.set(("Session credentials loaded" if self.key else "No session credentials loaded") +
-            "\nAPI: " + ("Paused — "+block if block else "Manual-only / ready") +
-            "\nLast successful HTTP response: " + self.store.get("last_api_status", "None") +
+            "\nAPI: " + ("Server cooldown until "+cooldown if cooldown else "Manual-only / ready") +
+            "\nLast HTTP response: " + self.store.get("last_api_status", "None") +
             "\nKey expiry: " + self.store.get("key_expiry", "Unknown"))
 
     def sync(self):
         if self.busy:
-            return
-        if self.store.get("api_blocked"):
-            messagebox.showwarning("API paused", "Review the cause under Settings before unlocking. No request made.", parent=self.root)
             return
         if not self.key:
             self.credential_dialog()
@@ -493,7 +483,7 @@ class App:
         self.sync_button.configure(state="normal")
         self.status.set(text)
         self.refresh()
-        if not ok or self.store.get("api_blocked"):
+        if not ok or "_DISABLED" in text:
             messagebox.showwarning("Vehicle sync", text, parent=self.root)
 
 def main():

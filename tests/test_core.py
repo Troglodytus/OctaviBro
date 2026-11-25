@@ -69,16 +69,15 @@ class OfflineTests(unittest.TestCase):
         self.event("refuel", "2026-07-03", litres=35)
         self.assertEqual(analytics.candidates(self.store.rows(), 50), [])
 
-    def test_budget_persists(self):
+    def test_manual_attempts_no_local_cap_or_legacy_lock(self):
         start = 2_000_000_000
+        self.store.set("api_blocked", "FUEL_STATUS_DISABLED")
         self.store.reserve_request(start)
         other = Store(self.store.path)
-        with self.assertRaises(ValueError):
-            other.reserve_request(start+899)
-        for i in range(1,6):
-            other.reserve_request(start+900*i)
-        with self.assertRaises(ValueError):
-            other.reserve_request(start+5400)
+        for i in range(1, 25):
+            other.reserve_request(start+i)
+        with other.connect() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 25)
 
     def test_disabled_response(self):
         data = {"vehicle": {}, "errors":[{"type":"FUEL_STATUS_DISABLED"},{"type":"ODOMETER_DISABLED"}]}
@@ -90,10 +89,10 @@ class OfflineTests(unittest.TestCase):
             result = api.sync(self.store, VIN, KEY)
             self.assertIn("0 new", result)
             self.assertEqual(self.store.rows(), [])
-            self.assertIn("FUEL_STATUS_DISABLED", self.store.get("api_blocked"))
-            with self.assertRaises(ValueError):
-                api.sync(self.store, VIN, KEY)
-            http.get.assert_called_once()
+            self.assertIn("FUEL_STATUS_DISABLED", result)
+            self.assertFalse(self.store.get("api_blocked"))
+            self.assertIn("0 new", api.sync(self.store, VIN, KEY))
+            self.assertEqual(http.get.call_count, 2)
             args, kw = http.get.call_args
             self.assertEqual(args[0], api.BASE+"/api/v1/vehicles/"+VIN)
             self.assertEqual(kw["params"], {"include":"fuelStatus,odometer"})
@@ -119,6 +118,33 @@ class OfflineTests(unittest.TestCase):
             http = session.return_value.__enter__.return_value
             http.get.side_effect = requests.Timeout()
             with self.assertRaisesRegex(ValueError, "No retry"):
+                api.sync(self.store, VIN, KEY)
+            http.get.assert_called_once()
+
+    def test_rejected_credentials_do_not_lock_manual_retry(self):
+        with patch("octavibro.api.requests.Session") as session:
+            http = session.return_value.__enter__.return_value
+            http.get.return_value.status_code = 401
+            http.get.return_value.headers = {}
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "HTTP 401"):
+                    api.sync(self.store, VIN, KEY)
+            self.assertEqual(http.get.call_count, 2)
+            self.assertFalse(self.store.get("api_blocked"))
+
+    def test_explicit_quota_reset_without_artificial_floor(self):
+        with patch("octavibro.api.requests.Session") as session:
+            http = session.return_value.__enter__.return_value
+            http.get.return_value.status_code = 200
+            http.get.return_value.headers = {"RateLimit-Remaining":"0","RateLimit-Reset":"10"}
+            http.get.return_value.json.return_value = {"vehicle":{},"errors":[]}
+            import time
+            before = time.time()
+            api.sync(self.store, VIN, KEY)
+            until = float(self.store.get("api_wait_until"))
+            self.assertGreaterEqual(until, before+10)
+            self.assertLess(until, before+15)
+            with self.assertRaisesRegex(ValueError, "Server cooldown"):
                 api.sync(self.store, VIN, KEY)
             http.get.assert_called_once()
 

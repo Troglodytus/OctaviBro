@@ -174,20 +174,13 @@ class Store:
                 w.writerow(r)
 
     def reserve_request(self, now=None):
-        """Atomic and persistent across processes/restarts; failed calls count too."""
+        """Record manual attempts; enforce only explicit server cooldowns."""
         now = time.time() if now is None else now
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             settings = dict(c.execute("SELECT key,value FROM settings"))
-            if settings.get("api_blocked"):
-                raise ValueError("API paused: " + settings["api_blocked"] + ". Review settings before unlocking.")
             until = float(settings.get("api_wait_until", "0"))
             if until > now:
                 raise ValueError(f"Server cooldown: wait {math.ceil((until-now)/60)} minutes.")
-            recent = [x[0] for x in c.execute("SELECT at FROM attempts WHERE at>? ORDER BY at", (now-86400,))]
-            if recent and now - recent[-1] < 900:
-                raise ValueError("Safety cooldown: at least 15 minutes between attempts.")
-            if len(recent) >= 6:
-                raise ValueError("Safety limit: six attempts per rolling 24 hours.")
             c.execute("INSERT INTO attempts VALUES (?)", (now,))
             c.execute("DELETE FROM attempts WHERE at<?", (now-7*86400,))

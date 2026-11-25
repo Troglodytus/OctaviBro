@@ -70,19 +70,23 @@ def sync(store, vin, key):
         with requests.Session() as session:
             session.trust_env = False
             response = session.get(BASE + "/api/v1/vehicles/" + vin,
-                                   headers={"X-API-Key": key, "Accept": "application/json", "User-Agent": "OctaviBro/0.1"},
+                                   headers={"X-API-Key": key, "Accept": "application/json", "User-Agent": "OctaviBro/0.1.1"},
                                    params={"include": "fuelStatus,odometer"},
                                    timeout=(10, 25), verify=True, allow_redirects=False)
     except requests.RequestException:
         raise ValueError("Secure connection failed or timed out. No retry made.") from None
     h = response.headers
-    if response.status_code == 429 or h.get("RateLimit-Remaining") == "0" or h.get("Retry-After"):
-        delay = max(seconds(h.get("Retry-After")), seconds(h.get("RateLimit-Reset")), 3600 if response.status_code == 429 else 900)
+    delay = seconds(h.get("Retry-After"))
+    if response.status_code == 429 or h.get("RateLimit-Remaining") == "0":
+        delay = max(delay, seconds(h.get("RateLimit-Reset")))
+    if delay > 0:
         store.set("api_wait_until", time.time()+delay)
-    if response.status_code in (401, 403):
-        store.set("api_blocked", "Credentials rejected")
+    # Remove obsolete v0.1.0 local lock, including for existing databases.
+    store.set("api_blocked", "")
     if response.status_code != 200:
-        raise ValueError(f"HTTP {response.status_code}. No retry made.")
+        status = f"HTTP {response.status_code}. No retry made."
+        store.set("last_api_status", status)
+        raise ValueError(status)
     expiry = h.get("X-API-Key-Expires-At", "")
     if expiry:
         try:
@@ -94,9 +98,6 @@ def sync(store, vin, key):
     except ValueError:
         raise ValueError("Invalid JSON response. No measurements saved.") from None
     rows, codes = parse_payload(payload)
-    disabled = [c for c in codes if c in ("FUEL_STATUS_DISABLED", "ODOMETER_DISABLED")]
-    if disabled:
-        store.set("api_blocked", ", ".join(disabled))
     saved = 0
     for row in rows:
         try:
