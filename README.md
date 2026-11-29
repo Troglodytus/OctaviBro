@@ -47,3 +47,7 @@ Local database: %LOCALAPPDATA%/OctaviBro/octavibro.sqlite3 on Windows, ~/.local/
     .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 Tests use temporary databases and mock HTTP sessions. No live vehicle calls.
+
+## Full capability diagnostic (manual only)
+
+Open Vehicle_Diagnostic.ipynb in local Jupyter, run setup then the request cell. Close the desktop app first. Alternatively run ` .\.venv\Scripts\python.exe diagnose_vehicle.py --save-raw` (omit --save-raw if you only want the report). One request includes all 11 documented sections. The shared server cooldown still applies. No commands, retries, background requests, or historical data endpoint. The printed report lists section presence, error codes, field names/types and known operation IDs, not actual vehicle values. Review it before sharing. The optional raw JSON is stored under the local application data diagnostics directory, outside Git, and can contain VIN, exact GPS and vehicle state. Do not upload it, share it, or commit notebook outputs. Raw files are not encrypted by OctaviBro; delete them when no longer needed. No diagnostics are imported into the fuel ledger automatically. For older data, explore the official EU Data Act portal: https://www.skoda-auto.com/other/eu-data-act.
