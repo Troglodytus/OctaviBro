@@ -1,0 +1,21 @@
+# OctaviBro Web — setup
+
+The frontend is in docs/. The Supabase project is already provisioned with the schema and deployed function. No secrets are committed. GitHub Pages serves only static assets; the browser uses the public publishable key and a short-lived access token held in memory. Signing in again after reload is intentional. No signup UI. No automatic vehicle requests.
+
+## Required owner setup
+
+1. Supabase Dashboard > Authentication > Users > Add user > Create new user. Choose your own email and a unique password; auto-confirm the email for this private account. Disable new user signups and anonymous sign-ins in Authentication settings. Do not send passwords in chat.
+2. In SQL Editor, run the following with your exact email substituted (only you should do this):
+
+    insert into public.octavi_owner(user_id) select id from auth.users where email = 'YOUR_EMAIL' on conflict do nothing;
+
+   Verify exactly one owner row. Do not authorize other accounts. This is the actual access gate for both database and sync.
+3. Edge Functions > Secrets: create SKODA_VIN and SKODA_API_KEY with your values. Do not use GitHub Variables or frontend code for these values. The function rejects requests until both are configured.
+4. GitHub repository Settings > Pages > Deploy from a branch > octavibro-v0.1 > /docs > Save. Private repository Pages availability depends on your GitHub plan; if unavailable, use a separate public repository containing ONLY docs/ static assets (no vehicle data or secrets), or another static host after updating the function origin. The configured origin is https://troglodytus.github.io. The expected site path is /OctaviBro/.
+5. Open the published site, sign in, and press Synchronise explicitly. The app reads status, fuel, mileage, ventilation; parking GPS is intentionally excluded. View or export data without touching the vehicle.
+
+## Security and operations
+
+RLS and an admin-managed owner allowlist deny all other accounts. The sync function validates the access token with Supabase Auth and checks the owner before accessing secrets. It uses a fixed GET and rejects redirects, with a 90-second concurrency lease and server-specified cooldown. It never schedules a request or sends vehicle commands. The gateway JWT check is disabled to support modern keys; authentication is enforced explicitly inside the function. No raw payloads are persisted. The browser does not persist credentials or access tokens. Supabase stores private data in Frankfurt; backups downloaded to your phone contain vehicle history. Full JSON export includes snapshots; ledger import supports JSON events and CSV, not restoration of server snapshots. Historical MySkoda formats still require an adapter. No live vehicle requests were used during deployment. 
+
+The schema is saved in supabase/schema.sql as a reference to the already applied migration; do not run it twice. The desktop database is unchanged; export its ledger CSV and import it in the website.

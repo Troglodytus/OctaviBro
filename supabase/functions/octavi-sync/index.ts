@@ -1,0 +1,58 @@
+// Manual-only OctaviBro sync. No scheduled triggers or vehicle write endpoints.
+const url=Deno.env.get("SUPABASE_URL")!;
+const role=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const anon=Deno.env.get("SUPABASE_ANON_KEY")!;
+const origin="https://troglodytus.github.io";
+const headers={"Access-Control-Allow-Origin":origin,"Access-Control-Allow-Headers":"authorization, apikey, content-type, x-client-info","Access-Control-Allow-Methods":"POST, OPTIONS","Vary":"Origin","Cache-Control":"no-store","Content-Type":"application/json"};
+const reply=(status:number,data:unknown)=>new Response(JSON.stringify(data),{status,headers});
+const db=async(path:string,method="GET",body?:unknown,prefer="return=minimal")=>{
+ const r=await fetch(url+"/rest/v1/"+path,{method,headers:{apikey:role,Authorization:"Bearer "+role,"Content-Type":"application/json",Prefer:prefer},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+ if(!r.ok)throw Error("database"); const t=await r.text();return t?JSON.parse(t):null;
+};
+const pick=(o:any,keys:string[])=>Object.fromEntries(keys.filter(k=>["number","string","boolean"].includes(typeof o?.[k])).map(k=>[k,o[k]]));
+const safe=(o:any,keys:string[])=>Object.fromEntries(Object.entries(pick(o,keys)).filter(([k,v])=>typeof v!=="string"||/^[A-Z0-9_ -]{1,60}$/i.test(v as string)));
+function delay(v:string|null){if(!v)return 0;const n=Number(v);return Number.isFinite(n)?Math.max(0,n):Math.max(0,(Date.parse(v)-Date.now())/1000)||0}
+Deno.serve(async req=>{
+ if(req.headers.get("origin")&&req.headers.get("origin")!==origin)return reply(403,{error:"Origin not allowed"});
+ if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
+ if(req.method!=="POST")return reply(405,{error:"POST only"});
+ let uid="", token="", claimed=false, cooldown=0, status:any={error:"Sync failed"},success=false;
+ try{
+  const auth=req.headers.get("authorization")||"";
+  if(!auth.startsWith("Bearer "))return reply(401,{error:"Sign in"});
+  const user=await fetch(url+"/auth/v1/user",{headers:{apikey:anon,Authorization:auth},signal:AbortSignal.timeout(10000)});
+  if(!user.ok)return reply(401,{error:"Invalid session"});
+  uid=(await user.json()).id;
+  if(!/^[a-f0-9-]{36}$/.test(uid))return reply(403,{error:"Unauthorized"});
+  const owners=await db("octavi_owner?select=user_id&user_id=eq."+uid);
+  if(!owners?.length)return reply(403,{error:"Account not authorized"});
+  const vin=(Deno.env.get("SKODA_VIN")||"").trim().toUpperCase(),key=(Deno.env.get("SKODA_API_KEY")||"").trim();
+  if(!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)||!key||/[\r\n]/.test(key))return reply(503,{error:"Set SKODA_VIN and SKODA_API_KEY in Supabase secrets"});
+  token=crypto.randomUUID();
+  claimed=await db("rpc/octavi_claim","POST",{p_user:uid,p_token:token});
+  if(!claimed)return reply(429,{error:"Another sync is running or Škoda cooldown is active"});
+  const target="https://public.api.connect.skoda-auto.cz/api/v1/vehicles/"+vin+"?include=status%2CfuelStatus%2Codometer%2CactiveVentilation";
+  const r=await fetch(target,{method:"GET",headers:{"X-API-Key":key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(30000)});
+  cooldown=delay(r.headers.get("Retry-After"));
+  if(r.status===429||r.headers.get("RateLimit-Remaining")==="0")cooldown=Math.max(cooldown,delay(r.headers.get("RateLimit-Reset")));
+  status={http_status:r.status,remaining:r.headers.get("RateLimit-Remaining"),errors:[]};
+  if(!r.ok)return reply(502,{...status,error:"Škoda rejected request; no retry"});
+  const p=await r.json();if(!p.vehicle||typeof p.vehicle!=="object")return reply(502,{error:"Unexpected vehicle response"});
+  const codes=(Array.isArray(p.errors)?p.errors:[]).map((e:any)=>e?.type).filter((e:any)=>typeof e==="string"&&/^[A-Z_]{1,80}$/.test(e));
+  status.errors=codes;
+  const rows=[];
+  for(const [section,prefix] of [["status","VEHICLE_STATUS"],["fuelStatus","FUEL_STATUS"],["odometer","ODOMETER"],["activeVentilation","ACTIVE_VENTILATION"]]){
+   const s=p.vehicle[section];if(!s||codes.some((c:string)=>c.startsWith(prefix+"_")))continue;
+   const ts=s.carCapturedTimestamp;if(typeof ts!=="string"||!/(Z|[+-]\d\d:\d\d)$/.test(ts)||!Number.isFinite(Date.parse(ts))||Date.parse(ts)>Date.now()+300000)continue;
+   let data:any;
+   if(section==="status")data={overall:safe(s.overall,["doorsLocked","locked","doors","windows","lights","reliableLockStatus"]),detail:safe(s.detail,["sunroof","trunk","bonnet"])};
+   else if(section==="fuelStatus")data={...safe(s,["adBlueRange","carType","totalRangeInKm"]),primaryEngineRange:safe(s.primaryEngineRange,["currentFuelLevelInPercent","currentSoCInPercent","engineType","remainingRangeInKm"]),secondaryEngineRange:safe(s.secondaryEngineRange,["currentFuelLevelInPercent","engineType","remainingRangeInKm"])};
+   else if(section==="odometer")data=pick(s,["mileageInKm"]);
+   else data=safe(s,["state","durationInSeconds"]);
+   rows.push({user_id:uid,section,captured_at:new Date(ts).toISOString(),data});
+  }
+  if(rows.length)await db("octavi_snapshots?on_conflict=user_id,section,captured_at","POST",rows,"resolution=ignore-duplicates,return=minimal");
+  success=true;status.sections=rows.map(r=>r.section);return reply(200,status);
+ }catch{return reply(502,{error:"Sync failed safely. No automatic retry."});}
+ finally{if(claimed){try{await db("octavi_sync_state?user_id=eq."+uid+"&lease_token=eq."+token,"PATCH",{lease_until:new Date().toISOString(),lease_token:null,cooldown_until:new Date(Date.now()+cooldown*1000).toISOString(),last_status:status,...(success?{last_success:new Date().toISOString()}:{})});}catch{/* lease expires safely */}}}
+});
