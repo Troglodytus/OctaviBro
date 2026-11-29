@@ -31,7 +31,7 @@ Deno.serve(async req=>{
   token=crypto.randomUUID();
   claimed=await db("rpc/octavi_claim","POST",{p_user:uid,p_token:token});
   if(!claimed)return reply(429,{error:"Another sync is running or Škoda cooldown is active"});
-  const target="https://public.api.connect.skoda-auto.cz/api/v1/vehicles/"+vin+"?include=status%2CfuelStatus%2Codometer%2CactiveVentilation";
+  const target="https://public.api.connect.skoda-auto.cz/api/v1/vehicles/"+vin+"?include=status%2CfuelStatus%2Codometer%2CactiveVentilation%2CparkingPosition";
   const r=await fetch(target,{method:"GET",headers:{"X-API-Key":key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(30000)});
   cooldown=delay(r.headers.get("Retry-After"));
   if(r.status===429||r.headers.get("RateLimit-Remaining")==="0")cooldown=Math.max(cooldown,delay(r.headers.get("RateLimit-Reset")));
@@ -41,14 +41,20 @@ Deno.serve(async req=>{
   const codes=(Array.isArray(p.errors)?p.errors:[]).map((e:any)=>e?.type).filter((e:any)=>typeof e==="string"&&/^[A-Z_]{1,80}$/.test(e));
   status.errors=codes;
   const rows=[];
-  for(const [section,prefix] of [["status","VEHICLE_STATUS"],["fuelStatus","FUEL_STATUS"],["odometer","ODOMETER"],["activeVentilation","ACTIVE_VENTILATION"]]){
+  for(const [section,prefix] of [["status","VEHICLE_STATUS"],["fuelStatus","FUEL_STATUS"],["odometer","ODOMETER"],["activeVentilation","ACTIVE_VENTILATION"],["parkingPosition","PARKING_POSITION"]]){
    const s=p.vehicle[section];if(!s||codes.some((c:string)=>c.startsWith(prefix+"_")))continue;
    const ts=s.carCapturedTimestamp;if(typeof ts!=="string"||!/(Z|[+-]\d\d:\d\d)$/.test(ts)||!Number.isFinite(Date.parse(ts))||Date.parse(ts)>Date.now()+300000)continue;
    let data:any;
    if(section==="status")data={overall:safe(s.overall,["doorsLocked","locked","doors","windows","lights","reliableLockStatus"]),detail:safe(s.detail,["sunroof","trunk","bonnet"])};
    else if(section==="fuelStatus")data={...safe(s,["adBlueRange","carType","totalRangeInKm"]),primaryEngineRange:safe(s.primaryEngineRange,["currentFuelLevelInPercent","currentSoCInPercent","engineType","remainingRangeInKm"]),secondaryEngineRange:safe(s.secondaryEngineRange,["currentFuelLevelInPercent","engineType","remainingRangeInKm"])};
    else if(section==="odometer")data=pick(s,["mileageInKm"]);
-   else data=safe(s,["state","durationInSeconds"]);
+   else if(section==="parkingPosition"){
+     data=safe(s,["state"]);
+     const lat=s.gpsCoordinates?.latitude,lon=s.gpsCoordinates?.longitude;
+     if(s.state!=="IN_MOTION"&&typeof lat==="number"&&typeof lon==="number"&&Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180){
+       data.latitude=lat;data.longitude=lon;
+     }
+   }else data=safe(s,["state","durationInSeconds"]);
    rows.push({user_id:uid,section,captured_at:new Date(ts).toISOString(),data});
   }
   if(rows.length)await db("octavi_snapshots?on_conflict=user_id,section,captured_at","POST",rows,"resolution=ignore-duplicates,return=minimal");
