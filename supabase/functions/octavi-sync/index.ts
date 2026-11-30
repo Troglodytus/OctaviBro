@@ -1,4 +1,4 @@
-// Manual-only OctaviBro sync. No scheduled triggers or vehicle write endpoints.
+// Manual sync or one authenticated daily cron attempt. No vehicle write endpoints.
 const url=Deno.env.get("SUPABASE_URL")!;
 const role=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const anon=Deno.env.get("SUPABASE_ANON_KEY")!;
@@ -18,11 +18,18 @@ Deno.serve(async req=>{
  if(req.method!=="POST")return reply(405,{error:"POST only"});
  let uid="", token="", claimed=false, cooldown=0, status:any={error:"Sync failed"},success=false;
  try{
+  const cron=req.headers.get("x-octavi-cron");
+  if(cron!==null){
+    if(!/^[a-f0-9]{64}$/.test(cron))return reply(403,{error:"Invalid schedule"});
+    uid=await db("rpc/octavi_daily_authorize","POST",{p_token:cron});
+    if(!uid)return reply(403,{error:"Schedule denied or already attempted"});
+  }else{
   const auth=req.headers.get("authorization")||"";
   if(!auth.startsWith("Bearer "))return reply(401,{error:"Sign in"});
   const user=await fetch(url+"/auth/v1/user",{headers:{apikey:anon,Authorization:auth},signal:AbortSignal.timeout(10000)});
   if(!user.ok)return reply(401,{error:"Invalid session"});
   uid=(await user.json()).id;
+  }
   if(!/^[a-f0-9-]{36}$/.test(uid))return reply(403,{error:"Unauthorized"});
   const owners=await db("octavi_owner?select=user_id&user_id=eq."+uid);
   if(!owners?.length)return reply(403,{error:"Account not authorized"});
@@ -35,7 +42,7 @@ Deno.serve(async req=>{
   const r=await fetch(target,{method:"GET",headers:{"X-API-Key":key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(30000)});
   cooldown=delay(r.headers.get("Retry-After"));
   if(r.status===429||r.headers.get("RateLimit-Remaining")==="0")cooldown=Math.max(cooldown,delay(r.headers.get("RateLimit-Reset")));
-  status={http_status:r.status,remaining:r.headers.get("RateLimit-Remaining"),errors:[]};
+  status={http_status:r.status,remaining:r.headers.get("RateLimit-Remaining"),errors:[],trigger:cron!==null?"daily":"manual"};
   if(!r.ok)return reply(502,{...status,error:"Škoda rejected request; no retry"});
   const p=await r.json();if(!p.vehicle||typeof p.vehicle!=="object")return reply(502,{error:"Unexpected vehicle response"});
   const codes=(Array.isArray(p.errors)?p.errors:[]).map((e:any)=>e?.type).filter((e:any)=>typeof e==="string"&&/^[A-Z_]{1,80}$/.test(e));
@@ -74,7 +81,27 @@ Deno.serve(async req=>{
    rows.push({user_id:uid,section,captured_at:recordedAt,data});
   }
   if(rows.length)await db("octavi_snapshots?on_conflict=user_id,section,captured_at","POST",rows,"resolution=ignore-duplicates,return=minimal");
-  success=true;status.sections=rows.map(r=>r.section);return reply(200,status);
+  success=true;status.sections=rows.map(r=>r.section);
+  // Weather is a separate best-effort public request, using a coarse 0.1-degree grid only.
+  const park=p.vehicle.parkingPosition;
+  const lat=park?.gpsCoordinates?.latitude,lon=park?.gpsCoordinates?.longitude;
+  if(park?.state==="PARKED"&&typeof lat==="number"&&typeof lon==="number"&&Math.abs(lat)<=90&&Math.abs(lon)<=180){
+    try{
+      const hour=observedAt.slice(0,13)+":00:00Z";
+      const existing=await db("octavi_snapshots?select=id&user_id=eq."+uid+"&section=eq.weather&captured_at=eq."+encodeURIComponent(hour)+"&limit=1");
+      if(!existing?.length){
+        const q=new URLSearchParams({latitude:(Math.round(lat*10)/10).toFixed(1),longitude:(Math.round(lon*10)/10).toFixed(1),current:"temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code",timezone:"UTC"});
+        const w=await fetch("https://api.open-meteo.com/v1/forecast?"+q,{redirect:"error",signal:AbortSignal.timeout(6000)});
+        if(w.ok){
+          const j=await w.json(),v=j.current;
+          if(v&&typeof v.temperature_2m==="number"){
+            await db("octavi_snapshots?on_conflict=user_id,section,captured_at","POST",[{user_id:uid,section:"weather",captured_at:hour,data:{...pick(v,["temperature_2m","relative_humidity_2m","precipitation","wind_speed_10m","weather_code"]),source:"Open-Meteo",time_basis:"retrieval_hour",location_basis:"coarse_parking_grid"}}],"resolution=ignore-duplicates,return=minimal");
+            status.weather="stored";
+          }
+        }
+      }else status.weather="cached";
+    }catch{status.weather="unavailable";}
+  }return reply(200,status);
  }catch{return reply(502,{error:"Sync failed safely. No automatic retry."});}
  finally{if(claimed){try{await db("octavi_sync_state?user_id=eq."+uid+"&lease_token=eq."+token,"PATCH",{lease_until:new Date().toISOString(),lease_token:null,cooldown_until:new Date(Date.now()+cooldown*1000).toISOString(),last_status:status,...(success?{last_success:new Date().toISOString()}:{})});}catch{/* lease expires safely */}}}
 });
