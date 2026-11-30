@@ -86,6 +86,19 @@ async def run(args, email, password, vin):
                 report["vehicle"] = "VIN not listed in this account"
                 return report
             report["vehicle"] = "VIN matched"
+            if args.token_only:
+                token = client.authorization.idk_session.access_token
+                base = Path(os.environ.get("LOCALAPPDATA", Path.home()/".local"/"share"))
+                folder = base/"OctaviBro"/"legacy_diagnostics"
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                path = folder/("access_token_"+uuid4().hex[:8]+".txt")
+                fd = os.open(path, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(token)
+                print("Short-lived access token saved privately to: "+str(path))
+                print("Paste only into Supabase Edge Function Secrets; delete this local file afterwards.")
+                report["token_saved_locally"] = True
+                return report
             names = METHODS if args.all else METHODS[:1]
             for i, name in enumerate(names):
                 print("Testing "+name+"...", flush=True)
@@ -127,6 +140,7 @@ async def run(args, email, password, vin):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--token-only", action="store_true", help="Login and verify VIN, then save a short-lived access token privately; no trip getter.")
     parser.add_argument("--all", action="store_true", help="Test all listed getters sequentially after login (up to 11 vehicle reads).")
     parser.add_argument("--days", type=int, default=7, help="Individual trip history window, 1–30 days.")
     parser.add_argument("--save-raw", action="store_true", help="Save private raw JSON outside Git, including any GPS/trip records.")
@@ -150,7 +164,7 @@ def main():
     if not email or not password or not re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", vin):
         print("Invalid credentials or VIN format. No requests made.")
         return 1
-    count = len(METHODS) if args.all else 1
+    count = 0 if args.token_only else len(METHODS) if args.all else 1
     if input(f"Proceed with one login and up to {count} vehicle getters? [y/N]: ").lower().strip() != "y":
         print("Cancelled.")
         return 0
