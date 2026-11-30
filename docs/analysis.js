@@ -7,12 +7,12 @@ const sum=a=>a.reduce((s,x)=>s+x,0);
 const avg=a=>a.length?sum(a)/a.length:null;
 const med=a=>{a=[...a].sort((x,y)=>x-y);return a.length?(a[(a.length-1)>>1]+a[a.length>>1])/2:null};
 const corr=(a,b)=>{if(a.length<5)return null;const x=avg(a),y=avg(b),xx=sum(a.map(v=>(v-x)**2)),yy=sum(b.map(v=>(v-y)**2));return xx>0&&yy>0?sum(a.map((v,i)=>(v-x)*(b[i]-y)))/Math.sqrt(xx*yy):null};
-function derive(snapshots,events,capacity,assumed){
+function derive(snapshots,events,capacity,assumed,referencePrice=null){
  const sorted=(section,key)=>snapshots.filter(s=>s.section===section&&finite(key(s))&&Number.isFinite(time(s.captured_at))).map(s=>({t:s.captured_at,v:key(s),received:s.received_at})).sort((a,b)=>time(a.t)-time(b.t));
  const odo=sorted("odometer",s=>s.data?.mileageInKm),fuel=sorted("fuelStatus",s=>s.data?.primaryEngineRange?.currentFuelLevelInPercent).filter(r=>r.v>=0&&r.v<=100);
  const weather=snapshots.filter(s=>s.section==="weather"&&finite(s.data?.temperature_2m));
  const ref=events.filter(e=>e.kind==="refuel"),priced=ref.filter(e=>finite(Number(e.litres))&&Number(e.litres)>0&&e.total!=null&&finite(Number(e.total)));
- const weighted=priced.length?sum(priced.map(e=>Number(e.total)))/sum(priced.map(e=>Number(e.litres))):null;
+ const weighted=finite(referencePrice)&&referencePrice>0?referencePrice:priced.length?sum(priced.map(e=>Number(e.total)))/sum(priced.map(e=>Number(e.litres))):null;
  const nearest=(arr,t,limit,field="t")=>{let best=null,gap=Infinity;for(const x of arr){const g=Math.abs(time(x[field])-time(t));if(g<gap){gap=g;best=x}}return gap<=limit?best:null};
  const out=[];
  for(let i=1;i<odo.length;i++){
@@ -36,7 +36,7 @@ function derive(snapshots,events,capacity,assumed){
   }
   // Weather describes the retrieval/parking context only, never actual route conditions.
   const w=nearest(weather,b.received||b.t,3600000,"captured_at");
-  out.push({start:a.t,end:b.t,km,hours,fromFuel:fa?.v??null,toFuel:fb?.v??null,added,used,low,high,rate,quality,modelled:km>0&&assumed>0?km*assumed/100:null,price:weighted,cost:used!=null&&weighted!=null?used*weighted:null,temperature:w?.data.temperature_2m??null,precipitation:w?.data.precipitation??null,wind:w?.data.wind_speed_10m??null});
+  out.push({start:a.t,end:b.t,startOdometer:a.v,endOdometer:b.v,km,hours,receiptCount:receipts.length,weatherCode:w?.data.weather_code??null,fromFuel:fa?.v??null,toFuel:fb?.v??null,added,used,low,high,rate,quality,modelled:km>0&&assumed>0?km*assumed/100:null,price:weighted,cost:used!=null&&weighted!=null?used*weighted:null,temperature:w?.data.temperature_2m??null,precipitation:w?.data.precipitation??null,wind:w?.data.wind_speed_10m??null});
  }return out;
 }
 function summarize(rows,trips){
