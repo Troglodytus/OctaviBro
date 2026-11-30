@@ -40,22 +40,38 @@ Deno.serve(async req=>{
   const p=await r.json();if(!p.vehicle||typeof p.vehicle!=="object")return reply(502,{error:"Unexpected vehicle response"});
   const codes=(Array.isArray(p.errors)?p.errors:[]).map((e:any)=>e?.type).filter((e:any)=>typeof e==="string"&&/^[A-Z_]{1,80}$/.test(e));
   status.errors=codes;
+  status.version="parking-v2";
+  status.section_diagnostics={};
   const rows=[];
+  const observedAt=new Date().toISOString();
   for(const [section,prefix] of [["status","VEHICLE_STATUS"],["fuelStatus","FUEL_STATUS"],["odometer","ODOMETER"],["activeVentilation","ACTIVE_VENTILATION"],["parkingPosition","PARKING_POSITION"]]){
-   const s=p.vehicle[section];if(!s||codes.some((c:string)=>c.startsWith(prefix+"_")))continue;
-   const ts=s.carCapturedTimestamp;if(typeof ts!=="string"||!/(Z|[+-]\d\d:\d\d)$/.test(ts)||!Number.isFinite(Date.parse(ts))||Date.parse(ts)>Date.now()+300000)continue;
+   const s=p.vehicle[section];
+   if(!s||typeof s!=="object"||Array.isArray(s)){status.section_diagnostics[section]="omitted_or_null";continue;}
+   if(codes.some((c:string)=>c.startsWith(prefix+"_"))){status.section_diagnostics[section]="section_error";continue;}
+   const ts=s.carCapturedTimestamp;
+   const hasCapture=typeof ts==="string"&&/(Z|[+-]\d\d:\d\d)$/.test(ts)&&Number.isFinite(Date.parse(ts))&&Date.parse(ts)<=Date.now()+300000;
+   if(!hasCapture&&section!=="parkingPosition"){status.section_diagnostics[section]="missing_or_invalid_capture_time";continue;}
+   const recordedAt=hasCapture?new Date(ts).toISOString():observedAt;
    let data:any;
    if(section==="status")data={overall:safe(s.overall,["doorsLocked","locked","doors","windows","lights","reliableLockStatus"]),detail:safe(s.detail,["sunroof","trunk","bonnet"])};
    else if(section==="fuelStatus")data={...safe(s,["adBlueRange","carType","totalRangeInKm"]),primaryEngineRange:safe(s.primaryEngineRange,["currentFuelLevelInPercent","currentSoCInPercent","engineType","remainingRangeInKm"]),secondaryEngineRange:safe(s.secondaryEngineRange,["currentFuelLevelInPercent","engineType","remainingRangeInKm"])};
    else if(section==="odometer")data=pick(s,["mileageInKm"]);
    else if(section==="parkingPosition"){
-     data=safe(s,["state"]);
+     data={...safe(s,["state"]),time_basis:hasCapture?"vehicle_capture":"retrieved_at"};
      const lat=s.gpsCoordinates?.latitude,lon=s.gpsCoordinates?.longitude;
      if(s.state!=="IN_MOTION"&&typeof lat==="number"&&typeof lon==="number"&&Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180){
        data.latitude=lat;data.longitude=lon;
      }
+     status.section_diagnostics[section]=s.state==="IN_MOTION"?"in_motion_no_position":data.latitude===undefined?"no_coordinates":hasCapture?"coordinates_with_capture_time":"coordinates_with_retrieval_time";
+     // Without a capture timestamp, the reported location may be cached; avoid repeatedly recording identical observations.
+     if(!hasCapture){
+       const prior=await db("octavi_snapshots?select=data&user_id=eq."+uid+"&section=eq.parkingPosition&order=captured_at.desc&limit=1");
+       const old=prior?.[0]?.data;
+       if(old&&old.state===data.state&&old.latitude===data.latitude&&old.longitude===data.longitude){status.section_diagnostics[section]+="_unchanged";continue;}
+     }
    }else data=safe(s,["state","durationInSeconds"]);
-   rows.push({user_id:uid,section,captured_at:new Date(ts).toISOString(),data});
+   if(!status.section_diagnostics[section])status.section_diagnostics[section]="usable";
+   rows.push({user_id:uid,section,captured_at:recordedAt,data});
   }
   if(rows.length)await db("octavi_snapshots?on_conflict=user_id,section,captured_at","POST",rows,"resolution=ignore-duplicates,return=minimal");
   success=true;status.sections=rows.map(r=>r.section);return reply(200,status);
