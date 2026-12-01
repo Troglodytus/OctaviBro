@@ -47,7 +47,7 @@ Deno.serve(async req=>{
   const p=await r.json();if(!p.vehicle||typeof p.vehicle!=="object")return reply(502,{error:"Unexpected vehicle response"});
   const codes=(Array.isArray(p.errors)?p.errors:[]).map((e:any)=>e?.type).filter((e:any)=>typeof e==="string"&&/^[A-Z_]{1,80}$/.test(e));
   status.errors=codes;
-  status.version="parking-v2";
+  status.version="parking-v3";
   status.section_diagnostics={};
   const rows=[];
   const observedAt=new Date().toISOString();
@@ -68,13 +68,18 @@ Deno.serve(async req=>{
      const lat=s.gpsCoordinates?.latitude,lon=s.gpsCoordinates?.longitude;
      if(s.state!=="IN_MOTION"&&typeof lat==="number"&&typeof lon==="number"&&Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180){
        data.latitude=lat;data.longitude=lon;
+       // Retain a same-response odometer anchor, including when a round trip ends at the same parking spot.
+       const o=p.vehicle.odometer,ot=o?.carCapturedTimestamp,km=o?.mileageInKm;
+       if(!codes.some((c:string)=>c.startsWith("ODOMETER_"))&&typeof km==="number"&&Number.isFinite(km)&&km>=0&&typeof ot==="string"&&Number.isFinite(Date.parse(ot))&&Date.parse(ot)<=Date.now()+300000&&(!hasCapture||Math.abs(Date.parse(ot)-Date.parse(ts))<=120000)){
+         data.odometer_km=km;data.odometer_captured_at=new Date(ot).toISOString();data.odometer_basis="same_response";
+       }
      }
      status.section_diagnostics[section]=s.state==="IN_MOTION"?"in_motion_no_position":data.latitude===undefined?"no_coordinates":hasCapture?"coordinates_with_capture_time":"coordinates_with_retrieval_time";
      // Without a capture timestamp, the reported location may be cached; avoid repeatedly recording identical observations.
      if(!hasCapture){
        const prior=await db("octavi_snapshots?select=data&user_id=eq."+uid+"&section=eq.parkingPosition&order=captured_at.desc&limit=1");
        const old=prior?.[0]?.data;
-       if(old&&old.state===data.state&&old.latitude===data.latitude&&old.longitude===data.longitude){status.section_diagnostics[section]+="_unchanged";continue;}
+       if(old&&old.state===data.state&&old.latitude===data.latitude&&old.longitude===data.longitude&&old.odometer_km===data.odometer_km){status.section_diagnostics[section]+="_unchanged";continue;}
      }
    }else data=safe(s,["state","durationInSeconds"]);
    if(!status.section_diagnostics[section])status.section_diagnostics[section]="usable";

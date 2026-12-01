@@ -23,3 +23,5 @@ jobs:
       - run: node --check docs/explore.js
       - run: node --check tests/legacy_parser.cjs
       - run: node tests/test_legacy_parser.cjs
+      - run: node --check docs/reconcile.js
+      - run: node tests/test_reconcile.cjs
