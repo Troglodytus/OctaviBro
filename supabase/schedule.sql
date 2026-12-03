@@ -1,0 +1,1 @@
+select cron.schedule('octavi-daily-utc','59 23 * * *', $job$ select net.http_post(url:='https://ufzoittaxvcfhrvwuvln.supabase.co/functions/v1/octavi-sync',headers:=jsonb_build_object('Content-Type','application/json','x-octavi-cron',(select decrypted_secret from vault.decrypted_secrets where name='octavi_daily_token')),body:='{}'::jsonb,timeout_milliseconds:=80000); $job$);

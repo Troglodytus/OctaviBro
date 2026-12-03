@@ -1,16 +1,12 @@
-# Python
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-
-# Credentials
+.ipynb_checkpoints/
 .env
 .env.*
 secrets/
 credentials.json
-
-# Private vehicle data
 data/
 imports/
 exports/
@@ -19,9 +15,11 @@ config.local.json
 *.db
 *.db-*
 *.sqlite
+*.sqlite-*
 *.sqlite3
+*.sqlite3-*
 *.log
-
-# IDE
 .vscode/
 .idea/
+
+.venv-legacy/
