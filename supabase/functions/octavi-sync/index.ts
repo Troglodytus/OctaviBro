@@ -16,13 +16,15 @@ Deno.serve(async req=>{
  if(req.headers.get("origin")&&req.headers.get("origin")!==origin)return reply(403,{error:"Origin not allowed"});
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  if(req.method!=="POST")return reply(405,{error:"POST only"});
- let uid="", token="", claimed=false, cooldown=0, status:any={error:"Sync failed"},success=false;
+ let uid="", token="", claimed=false, cooldown=0, status:any={error:"Sync failed"},success=false,dailyDay="",dailyOutcome="failed",usableCount=0;
  try{
   const cron=req.headers.get("x-octavi-cron");
   if(cron!==null){
     if(!/^[a-f0-9]{64}$/.test(cron))return reply(403,{error:"Invalid schedule"});
     uid=await db("rpc/octavi_daily_authorize","POST",{p_token:cron});
     if(!uid)return reply(403,{error:"Schedule denied or already attempted"});
+    dailyDay=new Date().toISOString().slice(0,10);
+    try{await db("octavi_daily_history?on_conflict=user_id,day_utc","POST",[{user_id:uid,day_utc:dailyDay,outcome:"started"}],"resolution=ignore-duplicates,return=minimal");}catch{/* telemetry must not block retrieval */}
   }else{
   const auth=req.headers.get("authorization")||"";
   if(!auth.startsWith("Bearer "))return reply(401,{error:"Sign in"});
@@ -37,7 +39,7 @@ Deno.serve(async req=>{
   if(!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)||!key||/[\r\n]/.test(key))return reply(503,{error:"Set SKODA_VIN and SKODA_API_KEY in Supabase secrets"});
   token=crypto.randomUUID();
   claimed=await db("rpc/octavi_claim","POST",{p_user:uid,p_token:token});
-  if(!claimed)return reply(429,{error:"Another sync is running or Škoda cooldown is active"});
+  if(!claimed){dailyOutcome="skipped";return reply(429,{error:"Another sync is running or Škoda cooldown is active"});}
   const target="https://public.api.connect.skoda-auto.cz/api/v1/vehicles/"+vin+"?include=status%2CfuelStatus%2Codometer%2CactiveVentilation%2CparkingPosition";
   const r=await fetch(target,{method:"GET",headers:{"X-API-Key":key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(30000)});
   cooldown=delay(r.headers.get("Retry-After"));
@@ -86,7 +88,9 @@ Deno.serve(async req=>{
    rows.push({user_id:uid,section,captured_at:recordedAt,data});
   }
   if(rows.length)await db("octavi_snapshots?on_conflict=user_id,section,captured_at","POST",rows,"resolution=ignore-duplicates,return=minimal");
-  success=true;status.sections=rows.map(r=>r.section);
+  usableCount=Object.values(status.section_diagnostics).filter(v=>v==="usable"||String(v).startsWith("coordinates_with")).length;
+  dailyOutcome=usableCount?"data_received":"no_vehicle_data";
+  success=usableCount>0;status.sections=rows.map(r=>r.section);
   // Weather is a separate best-effort public request, using a coarse 0.1-degree grid only.
   const park=p.vehicle.parkingPosition;
   const lat=park?.gpsCoordinates?.latitude,lon=park?.gpsCoordinates?.longitude;
@@ -108,5 +112,5 @@ Deno.serve(async req=>{
     }catch{status.weather="unavailable";}
   }return reply(200,status);
  }catch{return reply(502,{error:"Sync failed safely. No automatic retry."});}
- finally{if(claimed){try{await db("octavi_sync_state?user_id=eq."+uid+"&lease_token=eq."+token,"PATCH",{lease_until:new Date().toISOString(),lease_token:null,cooldown_until:new Date(Date.now()+cooldown*1000).toISOString(),last_status:status,...(success?{last_success:new Date().toISOString()}:{})});}catch{/* lease expires safely */}}}
+ finally{if(dailyDay&&uid){try{await db("octavi_daily_history?user_id=eq."+uid+"&day_utc=eq."+dailyDay,"PATCH",{outcome:dailyOutcome,http_status:status.http_status??null,usable_sections:usableCount,note:dailyOutcome==="data_received"?"Usable vehicle sections; may be cached":dailyOutcome==="no_vehicle_data"?"No usable vehicle sections returned":dailyOutcome==="skipped"?"Lease or server cooldown":"Request failed; no retry"});}catch{/* telemetry only */}}if(claimed){try{await db("octavi_sync_state?user_id=eq."+uid+"&lease_token=eq."+token,"PATCH",{lease_until:new Date().toISOString(),lease_token:null,cooldown_until:new Date(Date.now()+cooldown*1000).toISOString(),last_status:status,...(success?{last_success:new Date().toISOString()}:{})});}catch{/* lease expires safely */}}}
 });

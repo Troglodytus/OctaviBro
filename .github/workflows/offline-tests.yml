@@ -25,3 +25,6 @@ jobs:
       - run: node tests/test_legacy_parser.cjs
       - run: node --check docs/reconcile.js
       - run: node tests/test_reconcile.cjs
+      - run: node --check docs/dashboard.js
+      - run: node --check docs/dashboard-model.js
+      - run: node tests/test_dashboard.cjs
